@@ -8,9 +8,6 @@
   "tranche_split": [0.6, 0.4],
   "allow_adding_to_downtrends": false,
   "watchlist": {
-    "VOO": "Broad Market ETF",
-    "VXUS": "International ETF",
-    "SCHD": "Dividend ETF",
     "BRK.B": "Financials",
     "JPM": "Financials",
     "V": "Financials",
