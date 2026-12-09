@@ -57,14 +57,18 @@ def cand(t, score, e1, e2, sector, fx=1.0):
             "sector": sector, "currency": "USD", "fx": fx}
 
 
-def test_allocation_respects_budget_and_caps():
-    cfg = {**CFG, "max_position_weight": 0.15, "max_sector_weight": 0.30}
+@pytest.mark.parametrize("fee", [0, 20])
+def test_allocation_respects_budget_and_caps(fee):
+    cfg = {**CFG, "max_position_weight": 0.15, "max_sector_weight": 0.30, "fee_per_order_usd": fee,
+           "max_fee_drag": 0.05}
     cands = [cand("AAA", 80, 100, 95, "S1"), cand("BBB", 60, 50, 48, "S2"), cand("CCC", 40, 400, 380, "S1")]
     total_after = 10000
     pos_mv, sec_mv = {"AAA": 1200}, {"S1": 2500}
     orders, left = scout.allocate(cands, 2000, total_after, dict(pos_mv), dict(sec_mv), cfg)
-    spent = sum(o["cost_usd"] for o in orders)
+    spent = sum(o["cost_usd"] + o["fee_usd"] for o in orders)
     assert spent + left == pytest.approx(2000)
+    assert all(o["fee_usd"] == fee for o in orders)
+    assert all(o["cost_usd"] >= scout.min_order_size(cfg) for o in orders)
     assert left >= 0
     for t in ("AAA", "BBB", "CCC"):
         assert pos_mv.get(t, 0) + sum(o["cost_usd"] for o in orders if o["ticker"] == t) <= 1500 + 1e-6
@@ -114,3 +118,13 @@ def test_end_to_end(tmp_path):
     assert plan["orders"], "expected at least one order"
     assert sum(o["cost_usd"] for o in plan["orders"]) <= 2000 + 1e-6
     assert (out / "plan.md").read_text().startswith("# Entry plan")
+
+
+def test_fee_drops_weakest_picks_rather_than_placing_small_orders():
+    cfg = {**CFG, "max_picks": 5, "fee_per_order_usd": 20, "max_fee_drag": 0.05, "max_position_weight": 1,
+           "max_sector_weight": 1}
+    cands = [cand(t, 50, 40, 38, f"S{t}") for t in "ABCDE"]  # 2000/5 = 400 < 400 floor + 20 fee
+    orders, left = scout.allocate(cands, 2000, 10000, {}, {}, cfg)
+    assert len({o["ticker"] for o in orders}) == 4
+    assert all(o["cost_usd"] >= 400 for o in orders)
+    assert sum(o["cost_usd"] + o["fee_usd"] for o in orders) + left == pytest.approx(2000)

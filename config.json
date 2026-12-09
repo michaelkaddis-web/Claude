@@ -4,6 +4,8 @@
   "max_sector_weight": 0.30,
   "max_picks": 5,
   "min_order_usd": 150,
+  "fee_per_order_usd": 20,
+  "max_fee_drag": 0.05,
   "fractional_shares": false,
   "tranche_split": [0.6, 0.4],
   "allow_adding_to_downtrends": false,

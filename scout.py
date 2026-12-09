@@ -185,54 +185,77 @@ def score(sig, sector_weight, owned, deep_loss):
     return s, "; ".join(why)
 
 
+def min_order_size(cfg):
+    """Smallest order worth placing: the configured floor, or the size at which the broker fee
+    stays within max_fee_drag of the order, whichever is larger."""
+    fee = cfg.get("fee_per_order_usd", 0)
+    return max(cfg["min_order_usd"], fee / cfg.get("max_fee_drag", 1) if fee else 0)
+
+
 def allocate(cands, budget, total_after, pos_mv, sec_mv, cfg):
-    """Split the budget over the top candidates, in whole shares (unless fractional), two tranches each,
-    keeping every position and sector under its cap even if all orders fill."""
+    """Split the budget over the top candidates, in whole shares (unless fractional), one or two tranches
+    each, paying the broker fee per order out of the budget, and keeping every position and sector under
+    its cap even if all orders fill. Returns (orders, unspent cash)."""
     cap_p = cfg["max_position_weight"] * total_after
     cap_s = cfg["max_sector_weight"] * total_after
-    picks = sorted(cands, key=lambda c: -c["score"])[: cfg["max_picks"]]
-    total_score = sum(c["score"] for c in picks) or 1
     split = cfg["tranche_split"]
     frac = cfg["fractional_shares"]
+    fee = cfg.get("fee_per_order_usd", 0)
+    floor_usd = min_order_size(cfg)
+    picks = sorted(cands, key=lambda c: -c["score"])[: cfg["max_picks"]]
+    # fewer, larger orders: drop the weakest pick while its share of the budget can't pay for a full-size order
+    while len(picks) > 1 and budget * picks[-1]["score"] / sum(c["score"] for c in picks) < floor_usd + fee:
+        picks.pop()
+    total_score = sum(c["score"] for c in picks) or 1
     left = budget
     orders = []
 
     def room(c):
         return min(cap_p - pos_mv.get(c["ticker"], 0), cap_s - sec_mv.get(c["sector"], 0), left)
 
+    def order_of(c, tranche):
+        return next((o for o in orders if o["ticker"] == c["ticker"] and o["tranche"] == tranche), None)
+
     def buy(c, tranche, px_usd, usd):
+        """Buy up to `usd` of shares; a new order also pays the fee and must reach the minimum size."""
         nonlocal left
+        o = order_of(c, tranche)
+        usd = min(usd, room(c), left - (0 if o else fee))
         n = round(usd / px_usd, 4) if frac else math.floor(usd / px_usd)
-        if n <= 0:
-            return 0
         cost = n * px_usd
-        left -= cost
+        if n <= 0 or (not o and cost < floor_usd):
+            return 0
+        left -= cost + (0 if o else fee)
         pos_mv[c["ticker"]] = pos_mv.get(c["ticker"], 0) + cost
         sec_mv[c["sector"]] = sec_mv.get(c["sector"], 0) + cost
-        for o in orders:
-            if o["ticker"] == c["ticker"] and o["tranche"] == tranche:
-                o["shares"] += n; o["cost_usd"] += cost
-                return cost
-        orders.append({"ticker": c["ticker"], "sector": c["sector"], "currency": c["currency"],
-                       "tranche": tranche, "limit": c[f"entry{tranche}"], "shares": n, "cost_usd": cost,
-                       "basis": c[f"entry{tranche}_basis"]})
+        if o:
+            o["shares"] += n; o["cost_usd"] += cost
+        else:
+            orders.append({"ticker": c["ticker"], "sector": c["sector"], "currency": c["currency"],
+                           "tranche": tranche, "limit": c[f"entry{tranche}"], "shares": n, "cost_usd": cost,
+                           "fee_usd": fee, "basis": c[f"entry{tranche}_basis"]})
         return cost
 
     for c in picks:
         target = min(budget * c["score"] / total_score, room(c))
-        if target < cfg["min_order_usd"]:
+        if target < floor_usd + fee:
             continue
-        for t, w in zip((1, 2), split):
-            buy(c, t, c[f"entry{t}"] * c["fx"], min(target * w, room(c)))
+        # a second tranche only when both halves are still worth their fee
+        if min(target * w for w in split) >= floor_usd + fee:
+            for t, w in zip((1, 2), split):
+                buy(c, t, c[f"entry{t}"] * c["fx"], target * w - fee)
+        else:
+            buy(c, 1, c["entry1"] * c["fx"], target - fee)
     # whole shares leave change: hand it out one share per pick per round, best score first, at entry 1
+    # (a pick with no order yet needs enough shares at once to reach the minimum order size)
     if not frac:
         progress = True
         while progress:
             progress = False
             for c in picks:
                 px = c["entry1"] * c["fx"]
-                if px <= room(c) and (any(o["ticker"] == c["ticker"] for o in orders) or px >= cfg["min_order_usd"]):
-                    buy(c, 1, px, px)
+                usd = px if order_of(c, 1) else px * max(1, math.ceil(floor_usd / px))
+                if buy(c, 1, px, usd):
                     progress = True
     return orders, left
 
@@ -248,7 +271,9 @@ def money(x, ccy="USD"):
 
 
 def render(positions, rows, orders, left, budget, total_before, cfg, as_of):
-    total_after_fill = total_before + budget - left
+    invested = sum(o["cost_usd"] for o in orders)
+    fees = sum(o.get("fee_usd", 0) for o in orders)
+    total_after_fill = total_before + invested
     lines = [
         f"# Entry plan: add {money(budget)} to the portfolio",
         "",
@@ -258,14 +283,18 @@ def render(positions, rows, orders, left, budget, total_before, cfg, as_of):
         "",
         "## Proposed limit orders",
         "",
-        "| Ticker | Sector | Tranche | Limit | Shares | Cost (USD) | Level from |",
-        "|---|---|---|---|---|---|---|",
+        "| Ticker | Sector | Tranche | Limit | Shares | Cost (USD) | Fee (USD) | Level from |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for o in sorted(orders, key=lambda o: (o["ticker"], o["tranche"])):
         sh = f"{o['shares']:g}"
         lines.append(f"| {o['ticker']} | {o['sector']} | {o['tranche']} | {o['limit']:,.2f} {o['currency']} | {sh} "
-                     f"| {o['cost_usd']:,.2f} | {o['basis']} |")
-    lines += ["", f"Committed if all fill: **{money(budget - left)}**, unspent: {money(left)}. "
+                     f"| {o['cost_usd']:,.2f} | {o.get('fee_usd', 0):,.2f} | {o['basis']} |")
+    fee_note = (f" Broker fee {money(cfg['fee_per_order_usd'])} per order, paid only when it fills; "
+                f"orders are at least {money(min_order_size(cfg))} so the fee stays within "
+                f"{cfg.get('max_fee_drag', 1):.0%} of each." if cfg.get("fee_per_order_usd") else "")
+    lines += ["", f"If all fill: **{money(invested)} in shares + {money(fees)} in fees = {money(invested + fees)}**, "
+              f"unspent: {money(left)}.{fee_note} "
               "Tranche 1 is near the price (often fills within days); tranche 2 waits for a deeper dip and may never fill.", ""]
 
     by_sector = {}
@@ -295,7 +324,8 @@ def render(positions, rows, orders, left, budget, total_before, cfg, as_of):
               "else 1 ATR below. Entry 2: the next support at least 0.5 ATR lower, within 3 ATR, else 1 ATR under entry 1.",
               "- Score: trend, RSI cooling-off zone, pullback from the 52-week high, and how under-weight the sector is. "
               "Downtrends, and deep-loss holdings not in an uptrend, are not added to.",
-              "- Budget split by score over the top picks, whole shares, capped per position and sector."]
+              "- Budget split by score over the top picks, whole shares, capped per position and sector. "
+              "Broker fees come out of the budget; a pick gets a second tranche only if both orders clear the minimum size."]
     return "\n".join(lines) + "\n"
 
 
