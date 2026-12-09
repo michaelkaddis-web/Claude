@@ -3,3 +3,4 @@ out/
 *.xlsx
 __pycache__/
 .pytest_cache/
+sim/index.html

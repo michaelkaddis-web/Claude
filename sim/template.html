@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portfolio to 2030</title>
+<meta name="claude:search" content="An interactive Monte Carlo simulator that projects a stock portfolio month by month to December 2030, comparing a plan of three limit buy orders against keeping the cash. A fan chart grows over time with percentile bands, alongside key figures, a histogram of end values and a yearly table. Controls set the assumed yearly return, the cash interest rate and the number of simulated paths.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a central bank's projection chart, calm and exact
+   IDEA the fan chart of an inflation report: a central path with shaded bands of uncertainty
+   PICTURE a fan of simulated portfolio values growing month by month to Dec 2030, cash path dashed beside it
+   COLOUR white ground, ink #14161a, teal for the plan, ochre for cash, rule grey; night #0d1416
+   TYPE Libre Caslon Text for titles and big figures, Inter for everything else
+   LAYOUT title across the top; chart two-thirds, ruled column of figures one-third; phone: title, chart, figures, controls */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecec);--mute:light-dark(#5b6168,#9aa6a8);--rule:light-dark(#dfe3e6,#24302f);--panel:light-dark(#f4f7f7,#131d1e);--plan:light-dark(#00909a,#1fa9b2);--cash:light-dark(#b5651d,#c97a30)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,4.2vw,48px);text-wrap:balance}
+h2{font-size:clamp(24px,2.6vw,30px);margin-bottom:12px}
+.lede{max-width:70ch;margin:12px 0 0;font-size:17px}
+.lede b{font-weight:600}
+.grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:32px;margin-top:24px;align-items:stretch}
+.chart{display:flex;flex-direction:column}
+.chart .fig{flex:1}
+.fig{position:relative;min-height:420px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+svg text{font:13px Inter,system-ui,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.yr{position:absolute;left:64px;top:4px;font:400 clamp(30px,4vw,46px)/1 "Libre Caslon Text",Georgia,serif;color:var(--ink);pointer-events:none}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.45;box-shadow:0 2px 8px rgb(0 0 0/.08);display:none;white-space:nowrap;z-index:2}
+.tip b{font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:8px}
+.key i{display:inline-block;width:22px;height:0;border-top:2px solid var(--plan);vertical-align:middle;margin-right:6px}
+.key i.c{border-top:2px dashed var(--cash)}
+.key i.b{height:10px;border:0;background:color-mix(in srgb,var(--plan) 22%,transparent)}
+.figs{border-top:2px solid var(--ink)}
+.row{padding:12px 0;border-bottom:1px solid var(--rule)}
+.row .l{font-size:13px;color:var(--mute)}
+.row .v{font:400 clamp(24px,2.6vw,32px)/1.15 "Libre Caslon Text",Georgia,serif;white-space:nowrap}
+.row .s{font-size:13px;color:var(--mute)}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:end;margin-top:20px;padding:14px 16px;background:var(--panel);border:1px solid var(--rule);border-radius:8px}
+.ctl label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+.ctl output{color:var(--ink);font-weight:600}
+input[type=range]{width:180px;accent-color:var(--plan);height:44px}
+select{font:16px Inter,sans-serif;height:44px;padding:0 10px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--ink)}
+.chk{display:flex!important;align-items:center;gap:8px;min-height:44px;color:var(--ink)!important;font-size:14px!important}
+.chk input{width:20px;height:20px;accent-color:var(--plan)}
+button{font:600 15px Inter,sans-serif;height:44px;padding:0 18px;border-radius:6px;border:1px solid var(--plan);background:var(--plan);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--rule)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid color-mix(in srgb,var(--plan) 55%,transparent);outline-offset:2px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
+.hist{min-height:260px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{font-weight:600;color:var(--mute);font-size:13px}
+.orders{display:grid;grid-template-columns:repeat(auto-fit,minmax(12em,1fr));gap:12px;margin-top:8px}
+.ord{border-top:2px solid var(--plan);padding-top:8px}
+.ord b{font-family:"Libre Caslon Text",Georgia,serif;font-size:22px;font-weight:400}
+.ord span{display:block;font-size:13px;color:var(--mute)}
+.notes{columns:2 26em;column-gap:40px;font-size:15px}
+.notes p{margin:0 0 10px;break-inside:avoid}
+.small{font-size:13px;color:var(--mute)}
+@media(max-width:860px){.grid,.two{grid-template-columns:minmax(0,1fr)}.fig{min-height:340px}}
+@media(max-width:600px){.yr{left:48px}input[type=range]{width:100%}.ctl label{flex:1 1 100%}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="band"><div class="wrap">
+<h1>Your portfolio to 2030, with the $2,000 plan</h1>
+<p class="lede" id="lede">Simulating 1,000 possible futures…</p>
+
+<div class="grid">
+  <div class="chart">
+    <div class="fig" id="fanbox"><svg id="fan" role="img" aria-label="Fan chart of simulated portfolio value by month to December 2030"></svg><div class="yr" id="yr">2026</div><div class="tip" id="tip"></div></div>
+    <div class="key"><span><i></i>Plan, median path</span><span><i class="b"></i>Plan, middle 50% and 90% of paths</span><span><i class="c"></i>Keep $2,000 as cash, median path</span></div>
+  </div>
+  <aside class="figs" id="figs"></aside>
+</div>
+
+<div class="ctl">
+  <button id="play" type="button">Replay</button>
+  <button id="reroll" class="ghost" type="button">New random draw</button>
+  <label for="mu">Expected return per stock, a year <output id="muo">7%</output><input id="mu" type="range" min="0" max="12" step="0.5" value="7"></label>
+  <label for="cy">Interest on cash, a year <output id="cyo">3%</output><input id="cy" type="range" min="0" max="5" step="0.5" value="3"></label>
+  <label for="np">Simulated paths<select id="np"><option>500</option><option selected>1000</option><option>2000</option></select></label>
+  <label class="chk" for="mkt"><input id="mkt" type="checkbox">Buy at market if a limit hasn't filled after a month</label>
+</div>
+</div></main>
+
+<section class="band" style="background:var(--panel)"><div class="wrap two">
+  <div>
+    <h2 id="histh">Where the plan ends in December 2030</h2>
+    <div class="fig hist"><svg id="hist" role="img" aria-label="Histogram of simulated portfolio values in December 2030"></svg></div>
+    <p class="small">Each bar counts simulated paths ending in that range. The solid line is today's value with the $2,000; the dashed line is the cash scenario's median.</p>
+  </div>
+  <div>
+    <h2>The orders being simulated</h2>
+    <div class="orders" id="orders"></div>
+    <p class="small" style="margin-top:14px">An order fills if the simulated price closes at or below its limit within its first 20 trading days. A $20 fee is paid on each fill; unfilled money stays in cash.</p>
+    <h2 style="margin-top:24px">Year by year</h2>
+    <div class="scroll"><table id="tbl"></table></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>How this is simulated, and what it leaves out</h2>
+  <div class="notes">
+    <p><b>Moves come from the past year.</b> Each path is stitched from random 10-day stretches of your stocks' real daily price moves over the last year (to 8 Dec 2026), taken on the same dates for every stock. That keeps each stock's volatility, its fat-tailed days and how your stocks move together.</p>
+    <p><b>The trend is an assumption, not a forecast.</b> Past average returns are removed and every stock is given the same expected yearly return from the slider. A 7% default is close to the long-run average of broad US stock markets; no single stock is predicted to beat another.</p>
+    <p><b>German holdings.</b> Siemens Energy and PVA TePla have only 100 days of prices; on older dates their move is drawn from their own recent days. They are converted at a fixed EUR/USD of 1.081.</p>
+    <p><b>Left out.</b> Dividends (adding roughly 1 to 2% a year), taxes, currency moves, selling fees, rebalancing and any new deposits. Nothing is sold along the way.</p>
+    <p><b>Read it as a range, not a promise.</b> The bands show how wide outcomes plausibly are with this mix of stocks; a year of history can understate rare crashes. A rules-based illustration, not financial advice.</p>
+  </div>
+</div></section>
+
+<script>
+{
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const fmt = v => "$" + Math.round(v).toLocaleString("en-US");
+const fmtk = v => "$" + (v >= 1e4 ? (v / 1e3).toFixed(0) : (v / 1e3).toFixed(1)) + "k";
+const pct = v => Math.round(v * 100) + "%";
+const MONTHS = 48, DPM = 21, FILL_DAYS = 20, BLOCK = 10;
+const start = new Date(2026, 11, 1);
+const mlabel = (m, short) => { const d = new Date(start.getFullYear(), start.getMonth() + m, 1); return d.toLocaleString("en-US", { month: "short" }) + (short ? " ’" + String(d.getFullYear()).slice(2) : " " + d.getFullYear()); };
+const A = D.assets, NA = A.length, T = A[0].r.length;
+const hold0 = A.reduce((s, a) => s + a.qty * a.px, 0);
+const V0 = hold0 + D.budget;
+const valid = A.map(a => a.r.map((r, i) => r === null ? -1 : i).filter(i => i >= 0));
+// calibrate on whole blocks, as they are drawn, so each stock's expected growth is exactly the slider's rate
+const varD = A.map((a, i) => {
+  let s = 0, n = 0;
+  for (let b = 0; b < T - BLOCK; b++) { let x = 0, ok = true; for (let k = 0; k < BLOCK; k++) { const r = a.r[b + k]; if (r === null) { ok = false; break; } x += r; } if (ok) { s += Math.exp(x); n++; } }
+  return n ? 2 * Math.log(s / n) / BLOCK : valid[i].reduce((t, j) => t + a.r[j] ** 2, 0) / valid[i].length;
+});
+const ordIdx = A.map((a, i) => a.add > 0 ? i : -1).filter(i => i >= 0);
+let res = null, shown = MONTHS, timer = null, seed = 20261208;
+
+function rng(s) { return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function simulate(mu, cy, N, mkt) {
+  const R = rng(seed), drift = varD.map(v => Math.log(1 + mu) / 252 - v / 2), cg = Math.pow(1 + cy, 1 / 252);
+  const plan = new Float64Array(N * (MONTHS + 1)), cash = new Float64Array(N * (MONTHS + 1));
+  let fills = 0, dd20 = 0;
+  const lp = new Float64Array(NA);
+  for (let p = 0; p < N; p++) {
+    lp.fill(0);
+    let cP = D.budget, cC = D.budget, peak = V0, hit = false, bi = 0, bs = 0;
+    const got = new Float64Array(NA), done = new Uint8Array(NA);
+    plan[p * (MONTHS + 1)] = V0; cash[p * (MONTHS + 1)] = V0;
+    for (let d = 1; d <= MONTHS * DPM; d++) {
+      if (bi === 0) bs = Math.floor(R() * (T - BLOCK));
+      const ix = bs + bi; bi = (bi + 1) % BLOCK;
+      for (let i = 0; i < NA; i++) {
+        let r = A[i].r[ix];
+        if (r === null) r = A[i].r[valid[i][Math.floor(R() * valid[i].length)]];
+        lp[i] += r + drift[i];
+      }
+      cP *= cg; cC *= cg;
+      for (const i of ordIdx) {
+        if (done[i]) continue;
+        const px = A[i].px * Math.exp(lp[i]);
+        if (d <= FILL_DAYS && px <= A[i].limit) { got[i] = A[i].add; cP -= A[i].add * A[i].limit + D.fee; done[i] = 1; fills++; }
+        else if (d === FILL_DAYS + 1) { done[i] = 1; if (mkt && cP >= A[i].add * px + D.fee) { got[i] = A[i].add; cP -= A[i].add * px + D.fee; } }
+      }
+      if (d % DPM === 0) {
+        let h = 0, x = 0;
+        for (let i = 0; i < NA; i++) { const px = A[i].px * Math.exp(lp[i]); h += A[i].qty * px; x += got[i] * px; }
+        const m = d / DPM, vp = h + x + cP;
+        plan[p * (MONTHS + 1) + m] = vp; cash[p * (MONTHS + 1) + m] = h + cC;
+        peak = Math.max(peak, vp); if (vp <= peak * 0.8) hit = true;
+      }
+    }
+    if (hit) dd20++;
+  }
+  const q = (arr, m, qs) => { const v = new Float64Array(N); for (let p = 0; p < N; p++) v[p] = arr[p * (MONTHS + 1) + m]; v.sort(); return qs.map(k => v[Math.min(N - 1, Math.round(k * (N - 1)))]); };
+  const Q = [0.05, 0.25, 0.5, 0.75, 0.95];
+  const bands = [], cmed = [];
+  for (let m = 0; m <= MONTHS; m++) { bands.push(q(plan, m, Q)); cmed.push(q(cash, m, [0.5])[0]); }
+  let beat = 0, loss = 0, sum = 0; const ends = new Float64Array(N);
+  for (let p = 0; p < N; p++) { const e = plan[p * (MONTHS + 1) + MONTHS]; ends[p] = e; sum += e; if (e > cash[p * (MONTHS + 1) + MONTHS]) beat++; if (e < V0) loss++; }
+  return { N, bands, cmed, ends, mean: sum / N, beat: beat / N, loss: loss / N, dd20: dd20 / N, fills: fills / (N * ordIdx.length) };
+}
+
+const svgEl = (s) => { const r = s.getBoundingClientRect(); return { W: r.width, H: r.height }; };
+
+function drawFan() {
+  const s = $("fan"); const { W, H } = svgEl(s); if (!res || W < 10) return;
+  const narrow = W < 520, L = narrow ? 44 : 58, Rm = narrow ? 64 : 96, Tm = 54, B = 28;
+  const all = res.bands.flat().concat(res.cmed);
+  const lo = Math.min(...all) * 0.95, hi = Math.max(...all) * 1.02;
+  const x = m => L + (W - L - Rm) * m / MONTHS, y = v => Tm + (H - Tm - B) * (1 - (v - lo) / (hi - lo));
+  const step = (hi - lo) / 5, mag = 10 ** Math.floor(Math.log10(step)), tk = Math.ceil(step / mag) * mag;
+  let g = "";
+  for (let v = Math.ceil(lo / tk) * tk; v <= hi; v += tk) g += `<line x1="${L}" x2="${W - Rm}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${fmtk(v)}</text>`;
+  for (let yr = 2027; yr <= 2030; yr++) { const m = (yr - 2026) * 12 - 11; if (m <= MONTHS) g += `<text x="${x(m)}" y="${H - 8}" text-anchor="middle">${narrow ? "’" + String(yr).slice(2) : "Jan " + yr}</text><line x1="${x(m)}" x2="${x(m)}" y1="${H - B}" y2="${H - B + 5}" stroke="var(--mute)"/>`; }
+  g += `<line x1="${L}" x2="${W - Rm}" y1="${y(V0)}" y2="${y(V0)}" stroke="var(--mute)" stroke-dasharray="2 4"/><text x="${L + 6}" y="${y(V0) + 16}" text-anchor="start">today ${fmtk(V0)}</text>`;
+  const k = shown, ms = [...Array(k + 1).keys()];
+  const area = (a, b) => "M" + ms.map(m => `${x(m)},${y(res.bands[m][a])}`).join("L") + "L" + ms.slice().reverse().map(m => `${x(m)},${y(res.bands[m][b])}`).join("L") + "Z";
+  const line = (f) => "M" + ms.map(m => `${x(m)},${y(f(m))}`).join("L");
+  g += `<path d="${area(0, 4)}" fill="var(--plan)" opacity=".14"/><path d="${area(1, 3)}" fill="var(--plan)" opacity=".26"/>`;
+  g += `<path d="${line(m => res.cmed[m])}" fill="none" stroke="var(--cash)" stroke-width="2" stroke-dasharray="6 4"/>`;
+  g += `<path d="${line(m => res.bands[m][2])}" fill="none" stroke="var(--plan)" stroke-width="2.5"/>`;
+  const e = res.bands[k], ex = x(k) + 8;
+  if (k > 0) {
+    const yp = y(e[2]), yc = y(res.cmed[k]), sep = Math.abs(yp - yc) < 30 ? (yp < yc ? -9 : 9) : 0;
+    g += `<circle cx="${x(k)}" cy="${yp}" r="4" fill="var(--plan)" stroke="var(--bg)" stroke-width="2"/>`;
+    g += `<text x="${ex}" y="${yp + 4 + sep}" style="fill:var(--ink);font-weight:600">${fmtk(e[2])}</text><text x="${ex}" y="${yc + 4 - sep + (sep ? 6 : 0)}">${narrow ? "cash" : "cash " + fmtk(res.cmed[k])}</text>`;
+    g += `<text x="${ex}" y="${y(e[4]) + 4}">${narrow ? "" : "95th " + fmtk(e[4])}</text><text x="${ex}" y="${y(e[0]) + 4}">${narrow ? "" : "5th " + fmtk(e[0])}</text>`;
+  }
+  g += `<rect id="hit" x="${L}" y="${Tm}" width="${W - Rm - L}" height="${H - Tm - B}" fill="transparent"/><line id="xh" y1="${Tm}" y2="${H - B}" stroke="var(--mute)" visibility="hidden"/>`;
+  s.innerHTML = g;
+  $("yr").textContent = mlabel(k).split(" ")[1] === "2026" ? "Dec 2026" : mlabel(k);
+  const hit = s.querySelector("#hit"), xh = s.querySelector("#xh"), tip = $("tip");
+  const move = ev => {
+    const r = s.getBoundingClientRect(), px = ev.clientX - r.left, m = Math.max(0, Math.min(shown, Math.round((px - L) / (W - L - Rm) * MONTHS))), b = res.bands[m];
+    xh.setAttribute("x1", x(m)); xh.setAttribute("x2", x(m)); xh.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${mlabel(m)}</b><br>Plan median <b>${fmt(b[2])}</b><br>Middle half ${fmt(b[1])} to ${fmt(b[3])}<br>9 in 10 paths ${fmt(b[0])} to ${fmt(b[4])}<br>Cash median ${fmt(res.cmed[m])}`;
+    tip.style.display = "block"; const tw = tip.offsetWidth;
+    tip.style.left = Math.min(Math.max(0, x(m) + 12), W - tw) + (x(m) + 12 + tw > W ? -tw - 24 : 0) + "px"; tip.style.top = Tm + "px";
+  };
+  hit.addEventListener("pointermove", move); hit.addEventListener("pointerdown", move);
+  hit.addEventListener("pointerleave", () => { xh.setAttribute("visibility", "hidden"); tip.style.display = "none"; });
+}
+
+function drawHist() {
+  const s = $("hist"); const { W, H } = svgEl(s); if (!res || W < 10) return;
+  const L = 8, Rr = 8, Tm = 30, B = 26, e = Array.from(res.ends).sort((a, b) => a - b);
+  const lo = e[Math.floor(e.length * 0.005)], hi = e[Math.ceil(e.length * 0.995) - 1], nb = W < 520 ? 18 : 28, bw = (hi - lo) / nb;
+  const c = new Array(nb).fill(0); for (const v of e) c[Math.max(0, Math.min(nb - 1, Math.floor((v - lo) / bw)))]++;
+  const mx = Math.max(...c), x = v => L + (W - L - Rr) * (v - lo) / (hi - lo), bwPx = (W - L - Rr) / nb;
+  let g = c.map((n, i) => { const h = (H - Tm - B) * n / mx; return `<rect x="${L + i * bwPx + 1}" y="${H - B - h}" width="${Math.max(1, bwPx - 2)}" height="${h}" rx="2" fill="var(--plan)" opacity=".85"><title>${fmt(lo + i * bw)} to ${fmt(lo + (i + 1) * bw)}: ${n} paths</title></rect>`; }).join("");
+  const mark = (v, dash, lab, anchor) => v >= lo && v <= hi ? `<line x1="${x(v)}" x2="${x(v)}" y1="${Tm}" y2="${H - B}" stroke="var(--ink)" stroke-width="1.5" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${x(v) + (anchor === "end" ? -6 : 6)}" y="${Tm - 10}" text-anchor="${anchor}">${lab}</text>` : "";
+  const cm = res.cmed[MONTHS];
+  g += mark(V0, false, "today " + fmtk(V0), "end") + mark(cm, true, "cash " + fmtk(cm), cm > V0 ? "start" : "end");
+  [lo, (lo + hi) / 2, hi].forEach((v, i) => g += `<text x="${x(v)}" y="${H - 6}" text-anchor="${["start", "middle", "end"][i]}">${fmtk(v)}</text>`);
+  s.innerHTML = g;
+}
+
+function figures() {
+  const e = res.bands[MONTHS], cm = res.cmed[MONTHS], gain = e[2] - cm;
+  $("lede").innerHTML = `Across ${res.N.toLocaleString("en-US")} simulated futures, the middle path takes today's <b>${fmt(V0)}</b> (holdings plus the $2,000) to <b>${fmt(e[2])}</b> by December 2030, <b>${gain >= 0 ? fmt(gain) + " more" : fmt(-gain) + " less"}</b> than leaving the $2,000 in cash. One path in twenty ends below ${fmt(e[0])}.`;
+  const rows = [
+    ["Plan, median in Dec 2030", fmt(e[2]), `${pct(e[2] / V0 - 1)} on today's ${fmt(V0)}`],
+    ["Plan, average of all paths", fmt(res.mean), "a few big winners pull it above the median"],
+    ["9 in 10 paths end between", `${fmtk(e[0])} – ${fmtk(e[4])}`, "5th to 95th percentile"],
+    ["Cash instead, median", fmt(cm), `$2,000 at ${$("cy").value}% a year`],
+    ["Plan ends ahead of cash", pct(res.beat), "share of paths, same market"],
+    ["Ends below today's value", pct(res.loss), "share of plan paths"],
+    ["A 20% drop along the way", pct(res.dd20), "from a previous high, at month ends"],
+    ["Limit orders filled", pct(res.fills), "within their first month"]];
+  $("figs").innerHTML = rows.map(r => `<div class="row"><div class="l">${r[0]}</div><div class="v">${r[1]}</div><div class="s">${r[2]}</div></div>`).join("");
+  $("orders").innerHTML = D.orders.map(o => `<div class="ord"><b>${o.ticker}</b><span>${o.shares} shares at $${o.limit.toFixed(2)}</span><span>Cost ${fmt(o.cost_usd)} + $${o.fee_usd} fee</span><span>Past-year fill chance ${pct(o.fill_chance)}</span></div>`).join("");
+  const yrs = [12, 24, 36, 48];
+  $("tbl").innerHTML = `<thead><tr><th>Dec</th><th>5th</th><th>25th</th><th>Median</th><th>75th</th><th>95th</th><th>Cash median</th></tr></thead><tbody>` +
+    yrs.map(m => `<tr><td>${2026 + m / 12}</td>${res.bands[m].map(v => `<td>${fmtk(v)}</td>`).join("")}<td>${fmtk(res.cmed[m])}</td></tr>`).join("") + "</tbody>";
+}
+
+function run(animate) {
+  clearInterval(timer);
+  $("muo").textContent = $("mu").value + "%"; $("cyo").textContent = $("cy").value + "%";
+  res = simulate(+$("mu").value / 100, +$("cy").value / 100, +$("np").value, $("mkt").checked);
+  figures(); drawHist();
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (animate && !still) { shown = 0; drawFan(); timer = setInterval(() => { shown++; drawFan(); if (shown >= MONTHS) clearInterval(timer); }, 70); }
+  else { shown = MONTHS; drawFan(); }
+}
+
+let pending = 0;
+const soon = () => { cancelAnimationFrame(pending); pending = requestAnimationFrame(() => run(false)); };
+["mu", "cy"].forEach(id => $(id).addEventListener("input", () => { $(id === "mu" ? "muo" : "cyo").textContent = $(id).value + "%"; soon(); }));
+["np", "mkt"].forEach(id => $(id).addEventListener("change", soon));
+$("play").addEventListener("click", () => run(true));
+$("reroll").addEventListener("click", () => { seed = (seed * 16807) % 2147483647; run(true); });
+const roF = new ResizeObserver(() => drawFan()); roF.observe($("fan"));
+const roH = new ResizeObserver(() => drawHist()); roH.observe($("hist"));
+run(true);
+}
+</script>
+</body>
+</html>

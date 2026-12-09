@@ -15,6 +15,8 @@ Proposes limit-order entry levels for adding new cash to an existing stock portf
   under a per-position and a per-sector cap (checked as if every order fills).
 - `.claude/skills/scout`: the `/scout` workflow that runs the agents and the core in order.
 - `.claude/agents`: the price fetcher and the catalyst checker.
+- `sim/`: `python3 sim/build.py --positions <xlsx>` builds an interactive Monte Carlo page projecting the
+  portfolio with the plan to 2030 (`sim/index.html`, git-ignored because it holds your positions).
 - `config.json`: budget, caps, number of picks, the watchlist of non-held candidates, sector tags.
 
 ## Use
