@@ -1,14 +1,18 @@
 {
   "budget_usd": 2000,
   "max_position_weight": 0.15,
-  "max_sector_weight": 0.30,
+  "max_sector_weight": 0.3,
   "max_picks": 5,
   "min_order_usd": 150,
   "fee_per_order_usd": 20,
   "max_fee_drag": 0.05,
+  "risk_per_stock_pct": 1.0,
+  "stop_atr_multiple": 2.0,
   "fractional_shares": false,
-  "tranche_split": [0.6, 0.4],
-  "allow_adding_to_downtrends": false,
+  "tranche_split": [
+    0.6,
+    0.4
+  ],
   "watchlist": {
     "BRK.B": "Financials",
     "JPM": "Financials",
@@ -21,11 +25,22 @@
     "NEE": "Utilities"
   },
   "sectors": {
-    "TPE": "Semiconductors", "AMD": "Semiconductors", "NVDA": "Semiconductors", "TSM": "Semiconductors",
-    "ENR": "Energy & Industrials", "OKLO": "Energy & Industrials",
-    "GOOGL": "Internet & Platforms", "AMZN": "Internet & Platforms", "NFLX": "Internet & Platforms",
-    "MSFT": "Software & Cloud", "ORCL": "Software & Cloud", "PLTR": "Software & Cloud",
-    "AAPL": "Consumer Tech", "KO": "Consumer Staples",
-    "HIMS": "Healthcare", "JNJ": "Healthcare", "IONQ": "Speculative Tech"
+    "TPE": "Semiconductors",
+    "AMD": "Semiconductors",
+    "NVDA": "Semiconductors",
+    "TSM": "Semiconductors",
+    "ENR": "Energy & Industrials",
+    "OKLO": "Energy & Industrials",
+    "GOOGL": "Internet & Platforms",
+    "AMZN": "Internet & Platforms",
+    "NFLX": "Internet & Platforms",
+    "MSFT": "Software & Cloud",
+    "ORCL": "Software & Cloud",
+    "PLTR": "Software & Cloud",
+    "AAPL": "Consumer Tech",
+    "KO": "Consumer Staples",
+    "HIMS": "Healthcare",
+    "JNJ": "Healthcare",
+    "IONQ": "Speculative Tech"
   }
 }

@@ -133,7 +133,50 @@ def analyze_symbol(bars):
         "rsi14": rsi(closes), "atr14": a, "high52": hi52, "low52": lo52,
         "off_high": price / hi52 - 1, "trend": trend,
         "entry1": e1, "entry1_basis": e1_basis, "entry2": e2, "entry2_basis": e2_basis,
+        "fill1": fill_chance(bars, e1), "fill2": fill_chance(bars, e2),
     }
+
+
+def fill_chance(bars, level, horizon=20, lookback=252):
+    """Share of past start days (last year) on which the price dipped at least as far below that day's
+    close as `level` is below today's, within the next `horizon` trading days."""
+    depth = level / bars[-1]["close"] - 1
+    hist = bars[-lookback:]
+    starts = range(len(hist) - horizon)
+    if not starts:
+        return None
+    hits = sum(min(b["low"] for b in hist[t + 1:t + 1 + horizon]) / hist[t]["close"] - 1 <= depth for t in starts)
+    return hits / len(starts)
+
+
+def daily_returns(bars):
+    return {b["date"]: b["close"] / p["close"] - 1 for p, b in zip(bars, bars[1:])}
+
+
+def correlation(xs, ys):
+    n = len(xs)
+    if n < 20:
+        return None
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    sx = math.sqrt(sum((x - mx) ** 2 for x in xs))
+    sy = math.sqrt(sum((y - my) ** 2 for y in ys))
+    return sxy / (sx * sy) if sx and sy else None
+
+
+def corr_with_portfolio(ticker, returns, weights, days=120):
+    """Correlation of a symbol's daily returns with the value-weighted rest of the portfolio
+    (the symbol itself left out), over the last `days` dates every series shares."""
+    others = {t: w for t, w in weights.items() if t != ticker and t in returns and w > 0}
+    if ticker not in returns or not others:
+        return None
+    dates = set(returns[ticker])
+    for t in others:
+        dates &= set(returns[t])
+    dates = sorted(dates)[-days:]
+    total = sum(others.values())
+    port = [sum(w * returns[t][d] for t, w in others.items()) / total for d in dates]
+    return correlation([returns[ticker][d] for d in dates], port)
 
 
 def entry_levels(price, a, s20, s50, s200, lows):
@@ -176,10 +219,19 @@ def score(sig, sector_weight, owned, deep_loss):
             s += 5; why.append(f"RSI {r:.0f}")
     if -0.20 <= sig["off_high"] <= -0.05:
         s += 10; why.append(f"{-sig['off_high']:.0%} below 52w high")
+    # diversification: half from the sector label, half from how the stock actually moves vs the portfolio
     if sector_weight < 0.10:
-        s += 20; why.append(f"sector at {sector_weight:.0%}: diversifies")
-    elif sector_weight < 0.20:
         s += 10; why.append(f"sector at {sector_weight:.0%}")
+    elif sector_weight < 0.20:
+        s += 5; why.append(f"sector at {sector_weight:.0%}")
+    c = sig.get("corr")
+    if c is not None:
+        if c < 0.3:
+            s += 10; why.append(f"low correlation {c:.2f} with portfolio")
+        elif c < 0.5:
+            s += 5; why.append(f"correlation {c:.2f}")
+        else:
+            why.append(f"high correlation {c:.2f}")
     if not owned:
         s += 5; why.append("new name")
     return s, "; ".join(why)
@@ -202,13 +254,29 @@ def allocate(cands, budget, total_after, pos_mv, sec_mv, cfg):
     frac = cfg["fractional_shares"]
     fee = cfg.get("fee_per_order_usd", 0)
     floor_usd = min_order_size(cfg)
-    picks = sorted(cands, key=lambda c: -c["score"])[: cfg["max_picks"]]
+    # a pick needs a positive score and a real daily range (a flat series gives no stop distance)
+    picks = sorted((c for c in cands if c["score"] > 0 and (c.get("atr14") or 0) > 0),
+                   key=lambda c: -c["score"])[: cfg["max_picks"]]
     # fewer, larger orders: drop the weakest pick while its share of the budget can't pay for a full-size order
     while len(picks) > 1 and budget * picks[-1]["score"] / sum(c["score"] for c in picks) < floor_usd + fee:
         picks.pop()
     total_score = sum(c["score"] for c in picks) or 1
     left = budget
     orders = []
+    # risk cap (fixed-fractional sizing with an ATR stop): if the stop is hit, the loss on this stock,
+    # buy and sell fees included, stays within risk_per_stock_pct of the account
+    k = cfg.get("stop_atr_multiple", 2.0)
+    risk_cap = cfg.get("risk_per_stock_pct", 100) / 100 * total_after
+    bought = {}
+
+    def stop_dist_usd(c):
+        return k * c["atr14"] * c["fx"]
+
+    def risk_shares_left(c, new_order):
+        # every order on this stock costs a buy and a sell fee if the stop is hit
+        n_orders = sum(o["ticker"] == c["ticker"] for o in orders) + (1 if new_order else 0)
+        n = (risk_cap - 2 * fee * n_orders) / stop_dist_usd(c) - bought.get(c["ticker"], 0)
+        return max(0, n if frac else math.floor(n + 1e-9))
 
     def room(c):
         return min(cap_p - pos_mv.get(c["ticker"], 0), cap_s - sec_mv.get(c["sector"], 0), left)
@@ -221,11 +289,13 @@ def allocate(cands, budget, total_after, pos_mv, sec_mv, cfg):
         nonlocal left
         o = order_of(c, tranche)
         usd = min(usd, room(c), left - (0 if o else fee))
-        n = round(usd / px_usd, 4) if frac else math.floor(usd / px_usd)
+        n = math.floor(usd / px_usd * 1e4) / 1e4 if frac else math.floor(usd / px_usd)
+        n = min(n, risk_shares_left(c, new_order=not o))
         cost = n * px_usd
         if n <= 0 or (not o and cost < floor_usd):
             return 0
         left -= cost + (0 if o else fee)
+        bought[c["ticker"]] = bought.get(c["ticker"], 0) + n
         pos_mv[c["ticker"]] = pos_mv.get(c["ticker"], 0) + cost
         sec_mv[c["sector"]] = sec_mv.get(c["sector"], 0) + cost
         if o:
@@ -257,6 +327,12 @@ def allocate(cands, budget, total_after, pos_mv, sec_mv, cfg):
                 usd = px if order_of(c, 1) else px * max(1, math.ceil(floor_usd / px))
                 if buy(c, 1, px, usd):
                     progress = True
+    by_ticker = {c["ticker"]: c for c in picks}
+    for o in orders:
+        c = by_ticker[o["ticker"]]
+        o["stop"] = round(o["limit"] - k * c["atr14"], 2)
+        o["risk_usd"] = o["shares"] * stop_dist_usd(c) + 2 * o["fee_usd"]
+        o["fill_chance"] = c[f"fill{o['tranche']}"]
     return orders, left
 
 
@@ -283,19 +359,26 @@ def render(positions, rows, orders, left, budget, total_before, cfg, as_of):
         "",
         "## Proposed limit orders",
         "",
-        "| Ticker | Sector | Tranche | Limit | Shares | Cost (USD) | Fee (USD) | Level from |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Ticker | Sector | Tranche | Limit | Shares | Cost (USD) | Fee (USD) | Fill chance (1 mo) "
+        f"| Stop ({cfg.get('stop_atr_multiple', 2):g} ATR) | Loss at stop (USD) | Level from |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for o in sorted(orders, key=lambda o: (o["ticker"], o["tranche"])):
         sh = f"{o['shares']:g}"
         lines.append(f"| {o['ticker']} | {o['sector']} | {o['tranche']} | {o['limit']:,.2f} {o['currency']} | {sh} "
-                     f"| {o['cost_usd']:,.2f} | {o.get('fee_usd', 0):,.2f} | {o['basis']} |")
+                     f"| {o['cost_usd']:,.2f} | {o.get('fee_usd', 0):,.2f} | {pct(o.get('fill_chance'))} "
+                     f"| {o['stop']:,.2f} | {o['risk_usd']:,.2f} | {o['basis']} |")
+    expected = sum(o["cost_usd"] * (o.get("fill_chance") or 0) for o in orders)
     fee_note = (f" Broker fee {money(cfg['fee_per_order_usd'])} per order, paid only when it fills; "
                 f"orders are at least {money(min_order_size(cfg))} so the fee stays within "
                 f"{cfg.get('max_fee_drag', 1):.0%} of each." if cfg.get("fee_per_order_usd") else "")
     lines += ["", f"If all fill: **{money(invested)} in shares + {money(fees)} in fees = {money(invested + fees)}**, "
               f"unspent: {money(left)}.{fee_note} "
-              "Tranche 1 is near the price (often fills within days); tranche 2 waits for a deeper dip and may never fill.", ""]
+              f"Weighted by fill chance, roughly {money(expected)} would be invested if the orders rest for a month. "
+              "Fill chance: how often, over the past year, the stock dipped this far below its close within the "
+              f"next 20 trading days. Stop: a review level {cfg.get('stop_atr_multiple', 2):g} average daily ranges "
+              f"under the limit; the loss on the shares added here, if their stop is hit, fees included, is kept within "
+              f"{cfg.get('risk_per_stock_pct', 100):g}% of the account (shares you already hold are not counted).", ""]
 
     by_sector = {}
     for p in positions:
@@ -308,24 +391,28 @@ def render(positions, rows, orders, left, budget, total_before, cfg, as_of):
         lines.append(f"| {s} | {pct(by_sector.get(s, 0) / total_before)} | {pct(after[s] / total_after_fill)} |")
 
     lines += ["", "## Every symbol scanned", "",
-              "| Ticker | Held | Price | Trend | RSI | Off 52w high | Entry 1 | Entry 2 | Score | Why |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| Ticker | Held | Price | Trend | RSI | Off 52w high | Corr. w/ portfolio | Entry 1 | Entry 2 | Score | Why |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in sorted(rows, key=lambda r: (r["score"] is None, -(r["score"] or 0))):
         if "error" in r:
-            lines.append(f"| {r['ticker']} | {'yes' if r['owned'] else ''} | | | | | | | | {r['error']} |")
+            lines.append(f"| {r['ticker']} | {'yes' if r['owned'] else ''} | | | | | | | | | {r['error']} |")
             continue
         rs = "" if r["rsi14"] is None else f"{r['rsi14']:.0f}"
+        cr = "" if r.get("corr") is None else f"{r['corr']:.2f}"
         lines.append(f"| {r['ticker']} | {'yes' if r['owned'] else ''} | {r['price']:,.2f} | {r['trend']} | {rs} "
-                     f"| {pct(r['off_high'])} | {r['entry1']:,.2f} | {r['entry2']:,.2f} "
+                     f"| {pct(r['off_high'])} | {cr} | {r['entry1']:,.2f} | {r['entry2']:,.2f} "
                      f"| {'excluded' if r['score'] is None else r['score']} | {r['why']} |")
     lines += ["", "## Method", "",
               "- Trend: price and 50-day average against the 200-day average (up / mixed / down).",
               "- Entry 1: the highest support (20/50/200-day average or a confirmed swing low) within 1.5 ATR below the price, "
               "else 1 ATR below. Entry 2: the next support at least 0.5 ATR lower, within 3 ATR, else 1 ATR under entry 1.",
-              "- Score: trend, RSI cooling-off zone, pullback from the 52-week high, and how under-weight the sector is. "
-              "Downtrends, and deep-loss holdings not in an uptrend, are not added to.",
-              "- Budget split by score over the top picks, whole shares, capped per position and sector. "
-              "Broker fees come out of the budget; a pick gets a second tranche only if both orders clear the minimum size."]
+              "- Score: trend, RSI cooling-off zone, pullback from the 52-week high, and diversification: half from "
+              "how under-weight the sector is, half from the correlation of daily returns (last 120 days) with the rest "
+              "of the portfolio. Downtrends, and deep-loss holdings not in an uptrend, are not added to.",
+              "- Holdings are valued at the latest close (EUR at the export's exchange rate).",
+              "- Budget split by score over the top picks, whole shares, capped per position and sector, and by a "
+              "fixed-fractional risk limit with an ATR stop. Broker fees come out of the budget; a pick gets a second "
+              "tranche only if both orders clear the minimum size."]
     return "\n".join(lines) + "\n"
 
 
@@ -350,12 +437,26 @@ def main(argv=None):
         return 0
 
     budget = a.budget if a.budget is not None else cfg["budget_usd"]
+    all_bars, errors = {}, {}
+    for t in universe:
+        try:
+            bars = load_bars(os.path.join(a.data, f"{t}.csv"))
+            if len(bars) < 60:
+                raise ValueError(f"only {len(bars)} bars")
+            all_bars[t] = bars
+        except (OSError, ValueError, KeyError) as e:
+            errors[t] = f"no usable data ({e})"
+    # value holdings at the latest close (FX from the export), so weights reflect today, not the export date
+    for p in positions:
+        if p["ticker"] in all_bars:
+            p["mv_usd"] = p["qty"] * all_bars[p["ticker"]][-1]["close"] * p["fx_to_usd"]
     total_before = sum(p["mv_usd"] for p in positions)
     total_after = total_before + budget
     pos_mv = {t: p["mv_usd"] for t, p in held.items()}
     sec_mv = {}
     for p in positions:
         sec_mv[p["sector"]] = sec_mv.get(p["sector"], 0) + p["mv_usd"]
+    returns = {t: daily_returns(b) for t, b in all_bars.items()}
 
     rows, cands, dates = [], [], []
     for t in universe:
@@ -363,15 +464,10 @@ def main(argv=None):
         base = {"ticker": t, "owned": bool(p), "score": None,
                 "sector": p["sector"] if p else cfg["watchlist"][t],
                 "currency": p["currency"] if p else "USD", "fx": p["fx_to_usd"] if p else 1.0}
-        path = os.path.join(a.data, f"{t}.csv")
-        try:
-            bars = load_bars(path)
-            if len(bars) < 60:
-                raise ValueError(f"only {len(bars)} bars")
-        except (OSError, ValueError, KeyError) as e:
-            rows.append({**base, "error": f"no usable data ({e})"})
+        if t in errors:
+            rows.append({**base, "error": errors[t]})
             continue
-        sig = {**base, **analyze_symbol(bars)}
+        sig = {**base, **analyze_symbol(all_bars[t]), "corr": corr_with_portfolio(t, returns, pos_mv)}
         dates.append(sig["as_of"])
         deep_loss = bool(p) and p["mv_usd"] / p["cost_usd"] - 1 <= -0.40
         sig["score"], sig["why"] = score(sig, sec_mv.get(sig["sector"], 0) / total_before, bool(p), deep_loss)
@@ -392,6 +488,10 @@ def main(argv=None):
     report = render(positions, rows, orders, left, budget, total_before, cfg, as_of)
     if stale:
         report += f"\nWarning: older data than {as_of} for {', '.join(stale)}.\n"
+    short = sorted(t for t, b in all_bars.items() if len(b) < 252)
+    if short:
+        report += (f"\nWarning: less than a year of prices for {', '.join(short)}: no 200-day trend, "
+                   "and their 52-week high and fill chance cover only the days available.\n")
     with open(os.path.join(a.out, "plan.md"), "w") as f:
         f.write(report)
     with open(os.path.join(a.out, "plan.json"), "w") as f:
