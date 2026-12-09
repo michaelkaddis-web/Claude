@@ -11,7 +11,7 @@ Proposes limit-order entry levels for adding new cash to an existing stock portf
 ```
 
 - `scout.py`: the deterministic core. It reads the broker export, computes trend, RSI, ATR,
-  supports and two entry levels per symbol, scores them, and splits the budget in whole shares
+  supports and two entry levels per symbol, scores them, and splits the budget, after a per-order broker fee, in whole shares
   under a per-position and a per-sector cap (checked as if every order fills).
 - `.claude/skills/scout`: the `/scout` workflow that runs the agents and the core in order.
 - `.claude/agents`: the price fetcher and the catalyst checker.
